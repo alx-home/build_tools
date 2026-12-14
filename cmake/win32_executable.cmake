@@ -16,8 +16,11 @@ function(win32_executable)
       PROPERTIES
          LINKER_LANGUAGE CXX
          CXX_STANDARD 23
-         CMAKE_CXX_STANDARD_REQUIRED ON
-         CMAKE_CXX_EXTENSIONS ON
+         # These are properties, not the variables of the same name with a `CMAKE_` prefix: spelled
+         # the other way they are simply ignored, and the standard is then silently decayed on a
+         # compiler that cannot provide it.
+         CXX_STANDARD_REQUIRED ON
+         CXX_EXTENSIONS OFF
    )
 
    if(ENABLE_ASAN)
@@ -94,8 +97,12 @@ function(win32_executable)
             target_compile_options(${arg_TARGET_NAME} PUBLIC /W4 /bigobj ${COMPILE_OPTIONS})
          endif()
       else()
+         # No `/std:` here: `CXX_STANDARD 23` above already makes CMake emit the standard flag, and
+         # passing a second one is what produces "cl : Command line warning D9025 : overriding
+         # '/std:c++latest' with '/std:c++23'". A dependency asking for `cxx_std_23` makes CMake
+         # choose `-std:c++latest` on MSVC, which covers C++23, so the explicit flag only ever
+         # fought with it.
          list(APPEND COMPILE_OPTIONS
-            /std:c++latest
             "$<$<CONFIG:DEBUG>:/DDEBUG>"
             "$<$<CONFIG:Release>:/O2>"
             "$<$<CONFIG:Debug>:/Od>"

@@ -30,9 +30,30 @@ function(win32_library)
       PROPERTIES
          LINKER_LANGUAGE CXX
          CXX_STANDARD ${arg_CXX_STANDARD}
-         CMAKE_CXX_STANDARD_REQUIRED ON
-         CMAKE_CXX_EXTENSIONS ON
+         # Correct property spelling: `CMAKE_CXX_STANDARD_REQUIRED` and `CMAKE_CXX_EXTENSIONS` are
+         # variables, so setting them as properties was a no-op.
+         #
+         # `CXX_STANDARD_REQUIRED` is deliberately left off: callers pass a standard above what
+         # CMake knows how to request (`CXX_STANDARD 26`) to mean "the newest this compiler has",
+         # and requiring it turns that into a hard configure error.
+         CXX_EXTENSIONS OFF
    )
+
+   # `CXX_STANDARD` is a build property: it does nothing on an INTERFACE library, and it never
+   # propagates, so a consumer that does not select a standard itself (a plain `add_library` that
+   # links one of these) used to fall back to the compiler default. The explicit flag this function
+   # added was the only thing that reached those consumers, which is why removing it broke them.
+   #
+   # A compile feature does both - it propagates through INTERFACE targets and CMake emits exactly
+   # one flag for the whole dependency graph - so it is used wherever the requested standard is one
+   # CMake understands. Above that (the `26` callers) the raw flag below is still the only thing
+   # that can express "newest available".
+   if(arg_CXX_STANDARD LESS_EQUAL 23)
+      target_compile_features(${arg_TARGET_NAME} ${SCOPE} cxx_std_${arg_CXX_STANDARD})
+      set(BUILD_TOOLS_STANDARD_AS_FEATURE ON)
+   else()
+      set(BUILD_TOOLS_STANDARD_AS_FEATURE OFF)
+   endif()
 
    target_compile_definitions(${arg_TARGET_NAME} PRIVATE NOMINMAX)
 
@@ -75,8 +96,13 @@ function(win32_library)
 
    if(MSVC)
       if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+         # Only when the standard is not already a compile feature: a feature is emitted once for the
+         # whole graph, a raw flag appended next to it is a duplicate.
+         if(NOT BUILD_TOOLS_STANDARD_AS_FEATURE)
+            list(APPEND COMPILE_OPTIONS -std=c++${arg_CXX_STANDARD})
+         endif()
+
          list(APPEND COMPILE_OPTIONS
-            -std=c++${arg_CXX_STANDARD}
             "$<$<CONFIG:DEBUG>:-DDEBUG>"
             -Wall -Wextra -Wpedantic -Wcast-align -Waddress-of-packed-member -Werror
             -ftemplate-backtrace-limit=0
@@ -105,8 +131,11 @@ function(win32_library)
             target_compile_options(${arg_TARGET_NAME} ${SCOPE} /W4 /bigobj ${COMPILE_OPTIONS})
          endif()
       else()
+         # No `/std:` here: `CXX_STANDARD` above already makes CMake emit the standard flag, and a
+         # second one produces "cl : Command line warning D9025 : overriding '/std:c++latest' with
+         # '/std:c++23'". A dependency asking for `cxx_std_23` makes CMake choose
+         # `-std:c++latest` on MSVC, which already covers C++23.
          list(APPEND COMPILE_OPTIONS
-            /std:c++latest
             "$<$<CONFIG:DEBUG>:/DDEBUG>"
             "$<$<CONFIG:Release>:/O2>"
             "$<$<CONFIG:Debug>:/Od>"
@@ -139,8 +168,13 @@ function(win32_library)
          endif()
       endif()
    else()
+      # Same reasoning as the clang branch: the feature already carries the standard when CMake
+      # knows the requested one.
+      if(NOT BUILD_TOOLS_STANDARD_AS_FEATURE)
+         list(APPEND COMPILE_OPTIONS -std=c++${arg_CXX_STANDARD})
+      endif()
+
       list(APPEND COMPILE_OPTIONS
-         -std=c++${arg_CXX_STANDARD}
          "$<$<CONFIG:DEBUG>:-DDEBUG>"
          -Wall -Wextra -Wpedantic -Wcast-align -Waddress-of-packed-member -Werror
          -ftemplate-backtrace-limit=0
