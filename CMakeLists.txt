@@ -25,6 +25,7 @@ if(ENABLE_ASAN AND MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
    endif()
 endif()
 
+include(cmake/dependencies.cmake)
 include(cmake/win32_executable.cmake)
 include(cmake/win32_library.cmake)
 include(cmake/ts_app.cmake)

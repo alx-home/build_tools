@@ -1,4 +1,14 @@
 function(ts_app)
+   if(NOT TARGET alx-home_ts_utils)
+      include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/dependencies.cmake")
+      FetchContent_Declare(
+         ts_utils
+         GIT_REPOSITORY ${BUILD_TOOLS_TS_UTILS_GIT_REPOSITORY}
+         GIT_TAG ${BUILD_TOOLS_TS_UTILS_GIT_TAG}
+      )
+      FetchContent_MakeAvailable(ts_utils)
+   endif()
+
    set(options)
    set(oneValueArgs TARGET_NAME APP_DIR OUTPUT_DIR OUTPUT)
    set(multiValueArgs DEPENDS BUILD_TARGET)
