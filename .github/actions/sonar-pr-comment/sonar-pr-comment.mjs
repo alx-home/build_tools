@@ -84,8 +84,14 @@ const DASHBOARD_INNER_OFFSET = 1;
 const DASHBOARD_BORDER_STROKE = 2;
 const HTTP_STATUS_OK_MIN = 200;
 const HTTP_STATUS_OK_MAX = 300;
+const HTTP_STATUS_NOT_FOUND = 404;
+const HTTP_STATUS_CONFLICT = 409;
+const HTTP_STATUS_UNPROCESSABLE_ENTITY = 422;
 const DASHBOARD_VERSION_HASH_LENGTH = 12;
-const PRUNE_BATCH_SIZE = 5;
+export const RAW_DASHBOARD_REF = "refs/sonar-dashboard/artifacts";
+const RAW_DASHBOARD_REF_NAME = "sonar-dashboard/artifacts";
+const RAW_DASHBOARD_DIRECTORY = ".github/sonar-dashboards";
+const RAW_DASHBOARD_MAX_ATTEMPTS = 5;
 const SVG_COLORS = {
    background: "#161b22",
    border: "#30363d",
@@ -682,91 +688,120 @@ function githubPagesUrl(env, prNumber, version) {
    return `${pageUrl}/pr-${prNumber}.svg?v=${version}`;
 }
 
-async function readDashboardSha(repo, branch, path, token) {
+function isRefConflict(error) {
+   return error?.status === HTTP_STATUS_CONFLICT || error?.status === HTTP_STATUS_UNPROCESSABLE_ENTITY;
+}
+
+async function readRawDashboardRef({ repo, token, request }) {
    try {
-      const existingFile = await githubRequest(`https://api.github.com/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`, { token });
-      return existingFile.data.sha;
-   } catch {
-      return null;
+      const { data } = await request(
+         `https://api.github.com/repos/${repo}/git/ref/${RAW_DASHBOARD_REF_NAME}`,
+         { token }
+      );
+      return data;
+   } catch (error) {
+      if (error?.status === HTTP_STATUS_NOT_FOUND) {
+         return null;
+      }
+      throw error;
    }
 }
 
-async function ensureDashboardBranch(repo, branch, token) {
-   const referenceUrl = `https://api.github.com/repos/${repo}/git/ref/heads/${branch}`;
-   try {
-      await githubRequest(referenceUrl, { token });
-      return;
-   } catch {
-      // The dashboard branch is created from the default branch on first use.
+function staleDashboardPaths(treeEntries, prNumber, keepPath) {
+   const prefix = `${RAW_DASHBOARD_DIRECTORY}/pr-${prNumber}-`;
+   return treeEntries
+      .filter(entry => entry.type === "blob" && entry.path?.startsWith(prefix) && entry.path.endsWith(".svg") && entry.path !== keepPath)
+      .map(entry => entry.path);
+}
+
+async function createSingleDashboardCommit({ repo, token, request, prNumber, svg, path }) {
+   const reference = await readRawDashboardRef({ repo, token, request });
+   const parentSha = reference?.object?.sha ?? null;
+   let baseTreeSha = null;
+   let treeEntries = [];
+   if (parentSha) {
+      const parentCommit = await request(`https://api.github.com/repos/${repo}/git/commits/${parentSha}`, { token });
+      baseTreeSha = parentCommit.data.tree.sha;
+      const baseTree = await request(`https://api.github.com/repos/${repo}/git/trees/${baseTreeSha}?recursive=1`, { token });
+      treeEntries = baseTree.data.tree ?? [];
    }
-   const repositoryInfo = await githubRequest(`https://api.github.com/repos/${repo}`, { token });
-   const defaultRef = await githubRequest(
-      `https://api.github.com/repos/${repo}/git/ref/heads/${repositoryInfo.data.default_branch}`,
-      { token }
-   );
-   try {
-      await githubRequest(`https://api.github.com/repos/${repo}/git/refs`, {
+
+   const blob = await request(`https://api.github.com/repos/${repo}/git/blobs`, {
+      token,
+      method: "POST",
+      body: { content: Buffer.from(svg, "utf8").toString("base64"), encoding: "base64" }
+   });
+   const deletions = staleDashboardPaths(treeEntries, prNumber, path).map(stalePath => ({
+      path: stalePath,
+      mode: "100644",
+      type: "blob",
+      sha: null
+   }));
+   const treeBody = {
+      tree: [
+         ...deletions,
+         { path, mode: "100644", type: "blob", sha: blob.data.sha }
+      ]
+   };
+   if (baseTreeSha) {
+      treeBody.base_tree = baseTreeSha;
+   }
+   const tree = await request(`https://api.github.com/repos/${repo}/git/trees`, {
+      token,
+      method: "POST",
+      body: treeBody
+   });
+   const commitBody = {
+      message: `chore: update SonarQube dashboard for PR #${prNumber}`,
+      tree: tree.data.sha
+   };
+   if (parentSha) {
+      commitBody.parents = [parentSha];
+   }
+   const commit = await request(`https://api.github.com/repos/${repo}/git/commits`, {
+      token,
+      method: "POST",
+      body: commitBody
+   });
+   if (parentSha) {
+      await request(`https://api.github.com/repos/${repo}/git/refs/${RAW_DASHBOARD_REF_NAME}`, {
+         token,
+         method: "PATCH",
+         body: { sha: commit.data.sha, force: false }
+      });
+   } else {
+      await request(`https://api.github.com/repos/${repo}/git/refs`, {
          token,
          method: "POST",
-         body: { ref: `refs/heads/${branch}`, sha: defaultRef.data.object.sha }
+         body: { ref: RAW_DASHBOARD_REF, sha: commit.data.sha }
       });
-   } catch {
-      // Another PR run may have created the branch concurrently.
-      await githubRequest(referenceUrl, { token });
    }
+   return commit.data.sha;
 }
 
-async function publishRawDashboard({ repo, token, prNumber, svg, version }) {
-   const branch = "sonar-dashboard";
-   const path = `.github/sonar-dashboards/pr-${prNumber}-${version}.svg`;
-   await ensureDashboardBranch(repo, branch, token);
-   const existingSha = await readDashboardSha(repo, branch, path, token);
-   const payload = {
-      sha: existingSha ?? undefined,
-      message: `chore: update SonarQube dashboard for PR #${prNumber}`,
-      content: Buffer.from(svg, "utf8").toString("base64"),
-      branch
-   };
-   await githubRequest(`https://api.github.com/repos/${repo}/contents/${path}`, {
-      token,
-      method: "PUT",
-      body: payload
-   });
-   return `https://raw.githubusercontent.com/${repo}/${branch}/${path}`;
-}
-
-async function deleteStaleDashboards({ repo, token, entries, prNumber, branch }) {
-   const [entry, ...rest] = entries;
-   if (!entry) {
-      return;
-   }
-   try {
-      await githubRequest(`https://api.github.com/repos/${repo}/contents/${entry.path}`, {
-         token,
-         method: "DELETE",
-         body: { message: `chore: remove stale SonarQube dashboard for PR #${prNumber}`, sha: entry.sha, branch }
-      });
-   } catch {
-      // A concurrent run may already have removed this stale dashboard.
-   }
-   await deleteStaleDashboards({ entries: rest, repo, token, prNumber, branch });
-}
-
-async function pruneRawDashboards({ repo, token, prNumber, keepPath }) {
-   const branch = "sonar-dashboard";
-   const directory = ".github/sonar-dashboards";
-   const prefix = `pr-${prNumber}-`;
-   try {
-      const listing = await githubRequest(`https://api.github.com/repos/${repo}/contents/${directory}?ref=${encodeURIComponent(branch)}`, { token });
-      let entries = [];
-      if (Array.isArray(listing.data)) {
-         entries = listing.data;
+export async function publishRawDashboard({
+   repo,
+   token,
+   prNumber,
+   svg,
+   version,
+   request = githubRequest,
+   maxAttempts = RAW_DASHBOARD_MAX_ATTEMPTS
+}) {
+   const path = `${RAW_DASHBOARD_DIRECTORY}/pr-${prNumber}-${version}.svg`;
+   let lastError = null;
+   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+         const commitSha = await createSingleDashboardCommit({ repo, token, request, prNumber, svg, path });
+         return `https://raw.githubusercontent.com/${repo}/${commitSha}/${path}`;
+      } catch (error) {
+         if (!isRefConflict(error)) {
+            throw error;
+         }
+         lastError = error;
       }
-      const stale = entries.filter(entry => entry.name.startsWith(prefix) && entry.name.endsWith(".svg") && entry.name !== keepPath);
-      await deleteStaleDashboards({ entries: stale.slice(0, PRUNE_BATCH_SIZE), repo, token, prNumber, branch });
-   } catch {
-      // Pruning is best-effort; a missing directory just means there is nothing to clean yet.
    }
+   throw lastError ?? new Error("Unable to publish SonarQube dashboard");
 }
 
 async function publishDashboard({ repo, token, prNumber, headSha, svg, env = process.env }) {
@@ -780,8 +815,6 @@ async function publishDashboard({ repo, token, prNumber, headSha, svg, env = pro
       return githubPagesUrl(env, prNumber, version);
    }
    const rawUrl = await publishRawDashboard({ repo, token, prNumber, svg, version });
-   const keepPath = `pr-${prNumber}-${version}.svg`;
-   await pruneRawDashboards({ repo, token, prNumber, keepPath });
    return `${rawUrl}?v=${version}`;
 }
 
@@ -805,7 +838,9 @@ async function githubRequest(url, { token, method = "GET", body } = {}) {
    const response = await fetch(url, { method, headers, body: payload });
    if (!response.ok) {
       const detail = await response.text();
-      throw new Error(`GitHub API ${method} ${url} returned ${response.status}: ${detail.slice(0, MAX_ERROR_DETAIL_LENGTH)}`);
+      const error = new Error(`GitHub API ${method} ${url} returned ${response.status}: ${detail.slice(0, MAX_ERROR_DETAIL_LENGTH)}`);
+      error.status = response.status;
+      throw error;
    }
 
    const text = await response.text();

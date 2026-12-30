@@ -18,8 +18,10 @@ import { test } from "node:test";
 
 import {
    COMMENT_MARKER,
+   RAW_DASHBOARD_REF,
    dashboardPublishMode,
    normalizeSonarQualityGate,
+   publishRawDashboard,
    qualityGateLines,
    readProjectKey,
    renderComment,
@@ -211,4 +213,176 @@ test("selects raw hosting unless a GitHub Pages URL or explicit mode is configur
    assert.equal(dashboardPublishMode({}), "raw");
    assert.equal(dashboardPublishMode({ SONAR_DASHBOARD_PAGE_URL: "https://alx-home.github.io/build_tools/sonar" }), "pages");
    assert.equal(dashboardPublishMode({ SONAR_DASHBOARD_MODE: "off", SONAR_DASHBOARD_PAGE_URL: "https://example.invalid" }), "off");
+});
+
+function apiError(status) {
+   const error = new Error(`GitHub API failed with HTTP ${status}`);
+   error.status = status;
+   return error;
+}
+
+test("publishes raw dashboards to the custom ref with a commit-pinned URL", async () => {
+   const calls = [];
+   const commitSha = "0123456789abcdef0123456789abcdef01234567";
+   const request = async (url, options = {}) => {
+      calls.push({ url, method: options.method ?? "GET", body: options.body });
+      if (url.endsWith("/git/ref/sonar-dashboard/artifacts")) {
+         throw apiError(404);
+      }
+      if (url.endsWith("/git/blobs")) {
+         return { data: { sha: "blob-sha" } };
+      }
+      if (url.endsWith("/git/trees")) {
+         return { data: { sha: "tree-sha" } };
+      }
+      if (url.endsWith("/git/commits")) {
+         return { data: { sha: commitSha } };
+      }
+      if (url.endsWith("/git/refs")) {
+         return { data: { ref: RAW_DASHBOARD_REF, object: { sha: commitSha } } };
+      }
+      throw new Error(`Unexpected request: ${options.method ?? "GET"} ${url}`);
+   };
+
+   const url = await publishRawDashboard({
+      repo: "alx-home/build_tools",
+      token: "token",
+      prNumber: 42,
+      svg: "<svg/>",
+      version: "0123456789ab-123",
+      request
+   });
+
+   const path = ".github/sonar-dashboards/pr-42-0123456789ab-123.svg";
+   assert.equal(url, `https://raw.githubusercontent.com/alx-home/build_tools/${commitSha}/${path}`);
+   assert.equal(RAW_DASHBOARD_REF, "refs/sonar-dashboard/artifacts");
+   const refCreate = calls.find(call => call.method === "POST" && call.url.endsWith("/git/refs"));
+   assert.deepEqual(refCreate.body, { ref: RAW_DASHBOARD_REF, sha: commitSha });
+   assert.ok(calls.every(call => !call.url.includes("refs/heads") && !call.url.includes("refs/tags") && !call.url.includes("/contents/")));
+   assert.ok(calls.every(call => !JSON.stringify(call.body ?? {}).includes("refs/heads")));
+   assert.ok(calls.every(call => !JSON.stringify(call.body ?? {}).includes("refs/tags")));
+});
+
+test("prunes stale dashboards for the same PR while retaining commit history", async () => {
+   const calls = [];
+   const parentSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+   const commitSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+   const request = async (url, options = {}) => {
+      calls.push({ url, method: options.method ?? "GET", body: options.body });
+      if (url.endsWith("/git/ref/sonar-dashboard/artifacts")) {
+         return { data: { ref: RAW_DASHBOARD_REF, object: { sha: parentSha } } };
+      }
+      if (url.endsWith(`/git/commits/${parentSha}`)) {
+         return { data: { sha: parentSha, tree: { sha: "parent-tree" } } };
+      }
+      if (url.endsWith("/git/trees/parent-tree?recursive=1")) {
+         return {
+            data: {
+               tree: [
+                  { path: ".github/sonar-dashboards/pr-41-old.svg", type: "blob" },
+                  { path: ".github/sonar-dashboards/pr-42-old.svg", type: "blob" },
+                  { path: ".github/sonar-dashboards/pr-42-current.svg", type: "blob" },
+                  { path: ".github/sonar-dashboards/pr-420-old.svg", type: "blob" }
+               ]
+            }
+         };
+      }
+      if (url.endsWith("/git/blobs")) {
+         return { data: { sha: "blob-sha" } };
+      }
+      if (url.endsWith("/git/trees")) {
+         return { data: { sha: "new-tree" } };
+      }
+      if (url.endsWith("/git/commits")) {
+         return { data: { sha: commitSha } };
+      }
+      if (url.endsWith("/git/refs/sonar-dashboard/artifacts")) {
+         return { data: { ref: RAW_DASHBOARD_REF, object: { sha: commitSha } } };
+      }
+      throw new Error(`Unexpected request: ${options.method ?? "GET"} ${url}`);
+   };
+
+   const url = await publishRawDashboard({
+      repo: "alx-home/build_tools",
+      token: "token",
+      prNumber: 42,
+      svg: "<svg/>",
+      version: "current",
+      request
+   });
+
+   const path = ".github/sonar-dashboards/pr-42-current.svg";
+   assert.equal(url, `https://raw.githubusercontent.com/alx-home/build_tools/${commitSha}/${path}`);
+   const treeCreate = calls.find(call => call.method === "POST" && call.url.endsWith("/git/trees"));
+   assert.equal(treeCreate.body.base_tree, "parent-tree");
+   assert.deepEqual(treeCreate.body.tree, [
+      { path: ".github/sonar-dashboards/pr-42-old.svg", mode: "100644", type: "blob", sha: null },
+      { path, mode: "100644", type: "blob", sha: "blob-sha" }
+   ]);
+   const commitCreate = calls.find(call => call.method === "POST" && call.url.endsWith("/git/commits"));
+   assert.deepEqual(commitCreate.body.parents, [parentSha]);
+   const refUpdate = calls.find(call => call.method === "PATCH");
+   assert.equal(refUpdate.url, "https://api.github.com/repos/alx-home/build_tools/git/refs/sonar-dashboard/artifacts");
+   assert.deepEqual(refUpdate.body, { sha: commitSha, force: false });
+   assert.ok(calls.every(call => !call.url.includes("refs/heads") && !call.url.includes("refs/tags") && !call.url.includes("/contents/")));
+});
+
+test("retries raw dashboard publication after a custom ref update conflict", async () => {
+   const calls = [];
+   const firstParent = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+   const secondParent = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+   const commitSha = "cccccccccccccccccccccccccccccccccccccccc";
+   let currentParent = firstParent;
+   let patches = 0;
+   const request = async (url, options = {}) => {
+      calls.push({ url, method: options.method ?? "GET", body: options.body });
+      if (url.endsWith("/git/ref/sonar-dashboard/artifacts")) {
+         return { data: { ref: RAW_DASHBOARD_REF, object: { sha: currentParent } } };
+      }
+      if (url.endsWith(`/git/commits/${firstParent}`)) {
+         return { data: { sha: firstParent, tree: { sha: "first-tree" } } };
+      }
+      if (url.endsWith(`/git/commits/${secondParent}`)) {
+         return { data: { sha: secondParent, tree: { sha: "second-tree" } } };
+      }
+      if (url.includes("/git/trees/")) {
+         return { data: { tree: [] } };
+      }
+      if (url.endsWith("/git/blobs")) {
+         return { data: { sha: "blob-sha" } };
+      }
+      if (url.endsWith("/git/trees")) {
+         return { data: { sha: `tree-${patches}` } };
+      }
+      if (url.endsWith("/git/commits")) {
+         return { data: { sha: commitSha } };
+      }
+      if (url.endsWith("/git/refs/sonar-dashboard/artifacts")) {
+         patches += 1;
+         if (patches === 1) {
+            currentParent = secondParent;
+            throw apiError(409);
+         }
+         return { data: { ref: RAW_DASHBOARD_REF, object: { sha: commitSha } } };
+      }
+      throw new Error(`Unexpected request: ${options.method ?? "GET"} ${url}`);
+   };
+
+   const url = await publishRawDashboard({
+      repo: "alx-home/build_tools",
+      token: "token",
+      prNumber: 42,
+      svg: "<svg/>",
+      version: "conflict",
+      request
+   });
+
+   assert.equal(patches, 2);
+   assert.equal(
+      url,
+      `https://raw.githubusercontent.com/alx-home/build_tools/${commitSha}/.github/sonar-dashboards/pr-42-conflict.svg`
+   );
+   const commitBodies = calls.filter(call => call.method === "POST" && call.url.endsWith("/git/commits")).map(call => call.body);
+   assert.deepEqual(commitBodies.map(body => body.parents), [[firstParent], [secondParent]]);
+   assert.ok(calls.every(call => !call.url.includes("refs/heads") && !call.url.includes("refs/tags") && !call.url.includes("/contents/")));
 });

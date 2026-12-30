@@ -33,7 +33,7 @@ The action requires the SonarQube scan to run in the same workflow/job first. Ca
 
 Dashboard hosting (`dashboard-mode`):
 
-- `raw` (used by the workflows): publishes the SVG to the `sonar-dashboard` branch and embeds it through `raw.githubusercontent.com` (served as `image/svg+xml`). The calling job needs `contents: write`.
+- `raw` (used by the workflows): stores the SVG in the custom `refs/sonar-dashboard/artifacts` ref and embeds it through a commit-pinned `raw.githubusercontent.com/<repository>/<commit-sha>/<path>` URL (served as `image/svg+xml`). No branch or tag ref is created; old dashboards for the same PR are pruned from the latest commit while history remains reachable by commit SHA. The calling job needs `contents: write`.
 - `pages`: embeds `pr-<number>.svg` from `dashboard-page-url`; the calling workflow must deploy that SVG to GitHub Pages or another static host. This avoids the `contents: write` grant.
 - `off`: Markdown metrics table only, no image; the job keeps `contents: read`.
 
