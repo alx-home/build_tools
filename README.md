@@ -4,3 +4,37 @@
 # Build Tools
 
 C++ build tools utilities
+
+## Shared SonarQube PR comment action
+
+`.github/actions/sonar-pr-comment` is a composite action used by this repository and the other
+`alx-home` submodules. After a pull-request SonarQube scan it:
+
+- reads the Community Branch Plugin check-run annotations and publishes one sticky, collapsible PR comment (outer list and per-file sections collapsed by default);
+- reads the quality-gate metrics from the SonarQube Web API, including **Estimated fixed issues** (`pull_request_fixed_issues`), and renders them as Markdown plus a generated SVG dashboard;
+
+The action requires the SonarQube scan to run in the same workflow/job first. Call it with
+`if: ${{ always() && !cancelled() }}` so the comment is still published when the quality gate fails.
+
+```yaml
+- name: Publish SonarQube PR comment
+  if: ${{ always() && !cancelled() }}
+  uses: alx-home/build_tools/.github/actions/sonar-pr-comment@<pinned-sha>
+  with:
+    github-token: ${{ github.token }}
+    repository: ${{ github.repository }}
+    pr-number: ${{ github.event.pull_request.number }}
+    head-sha: ${{ github.event.pull_request.head.sha }}
+    sonar-host-url: ${{ secrets.SONAR_HOST_URL }}
+    sonar-token: ${{ secrets.SONAR_TOKEN }}
+    sonar-cert: ${{ secrets.SONAR_CERT }}
+    sonar-cert-pwd: ${{ secrets.SONAR_CERT_PWD }}
+```
+
+Dashboard hosting (`dashboard-mode`):
+
+- `raw` (used by the workflows): publishes the SVG to the `sonar-dashboard` branch and embeds it through `raw.githubusercontent.com` (served as `image/svg+xml`). The calling job needs `contents: write`.
+- `pages`: embeds `pr-<number>.svg` from `dashboard-page-url`; the calling workflow must deploy that SVG to GitHub Pages or another static host. This avoids the `contents: write` grant.
+- `off`: Markdown metrics table only, no image; the job keeps `contents: read`.
+
+Every mode also needs `checks: read` and `pull-requests: write` for reading annotations and keeping the sticky comment.

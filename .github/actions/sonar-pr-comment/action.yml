@@ -1,0 +1,78 @@
+name: SonarQube PR comment
+description: >-
+  Publish the SonarQube Community Branch Plugin annotations and quality-gate metrics as one
+  sticky, collapsible pull-request comment without exposing the SonarQube server URL.
+
+inputs:
+  github-token:
+    description: Token used for check-run reads and PR comment/dashboard writes.
+    required: true
+  repository:
+    description: GitHub repository in owner/name form.
+    required: true
+  pr-number:
+    description: Pull request number.
+    required: true
+  head-sha:
+    description: Pull request head commit SHA.
+    required: true
+  sonar-host-url:
+    description: SonarQube server URL used only for Web API metric reads.
+    required: false
+    default: ""
+  sonar-token:
+    description: SonarQube token used only for Web API metric reads.
+    required: false
+    default: ""
+  sonar-cert:
+    description: Base64-encoded PKCS#12 client certificate for the SonarQube server.
+    required: false
+    default: ""
+  sonar-cert-pwd:
+    description: Password of the PKCS#12 client certificate.
+    required: false
+    default: ""
+  check-wait-attempts:
+    description: Maximum attempts to find the completed SonarQube check run.
+    required: false
+    default: "24"
+  check-wait-delay-ms:
+    description: Delay between check-run polling attempts, in milliseconds.
+    required: false
+    default: "5000"
+  dashboard-mode:
+    description: "Dashboard image hosting mode: raw, pages or off."
+    required: false
+    default: "raw"
+  dashboard-page-url:
+    description: >-
+      Base URL of a GitHub Pages (or other static) site that serves pr-<number>.svg dashboard
+      images. When set with dashboard-mode pages, the workflow must publish the SVG there.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Publish SonarQube PR comment
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        GITHUB_REPOSITORY: ${{ inputs.repository }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        SONAR_HOST_URL: ${{ inputs.sonar-host-url }}
+        SONAR_TOKEN: ${{ inputs.sonar-token }}
+        SONAR_CERT: ${{ inputs.sonar-cert }}
+        SONAR_CERT_PWD: ${{ inputs.sonar-cert-pwd }}
+        SONAR_CERT_PATH: /tmp/certs.p12
+        SONAR_CHECK_WAIT_ATTEMPTS: ${{ inputs.check-wait-attempts }}
+        SONAR_CHECK_WAIT_DELAY_MS: ${{ inputs.check-wait-delay-ms }}
+        SONAR_DASHBOARD_MODE: ${{ inputs.dashboard-mode }}
+        SONAR_DASHBOARD_PAGE_URL: ${{ inputs.dashboard-page-url }}
+      run: |
+        set -euo pipefail
+        if [ -n "${SONAR_CERT}" ]; then
+          printf '%s' "${SONAR_CERT}" | base64 -d > /tmp/certs.p12
+        fi
+        node "${GITHUB_ACTION_PATH}/sonar-pr-comment.mjs"
