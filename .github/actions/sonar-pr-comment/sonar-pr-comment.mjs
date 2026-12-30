@@ -476,6 +476,9 @@ function svgText(x, y, size, fill, weight, content) {
  */
 export function renderDashboardSvg(qualityGate) {
    const metrics = dashboardMetrics(qualityGate);
+   if (metrics.length === 0) {
+      throw new Error("No quality-gate measures available to render the dashboard");
+   }
    const cards = [];
    for (const [index, metric] of metrics.entries()) {
       const column = index % DASHBOARD_COLUMNS;
@@ -537,9 +540,12 @@ export function qualityGateLines(qualityGate) {
 
 export function normalizeSonarQualityGate({ measuresResponse, statusResponse }) {
    const measures = {};
-   for (const entry of measuresResponse?.measures ?? []) {
-      if (entry.metric && entry.value !== undefined) {
-         measures[entry.metric] = entry.value;
+   // The Web API wraps measures in `component`; older fixtures may provide the list at top level.
+   const entries = measuresResponse?.component?.measures ?? measuresResponse?.measures ?? [];
+   for (const entry of entries) {
+      const value = entry.value ?? entry.period?.value;
+      if (entry.metric && value !== undefined) {
+         measures[entry.metric] = value;
       }
    }
    const projectStatus = statusResponse?.projectStatus ?? {};

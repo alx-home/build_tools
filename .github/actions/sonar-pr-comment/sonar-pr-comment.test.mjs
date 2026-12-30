@@ -99,19 +99,45 @@ test("keeps only complete file sections when the comment is truncated", () => {
    assert.doesNotMatch(body, /https?:\/\/|sonarqube\./i);
 });
 
+test("normalizes the nested SonarQube component measures response", () => {
+   const qualityGate = normalizeSonarQualityGate({
+      measuresResponse: {
+         component: {
+            key: "alx-home_project",
+            measures: [
+               { metric: "new_violations", period: { value: "47", bestValue: false } },
+               { metric: "pull_request_fixed_issues", value: "642" }
+            ]
+         },
+         metrics: [{ key: "new_violations" }, { key: "pull_request_fixed_issues" }]
+      },
+      statusResponse: { projectStatus: { status: "ERROR", conditions: [] } }
+   });
+
+   assert.deepEqual(qualityGate.measures, {
+      new_violations: "47",
+      pull_request_fixed_issues: "642"
+   });
+   const svg = renderDashboardSvg(qualityGate);
+   assert.ok(svg.includes(">47<"));
+   assert.ok(svg.includes(">642<"));
+});
+
 test("renders quality gate metrics including estimated fixed issues", () => {
    const qualityGate = normalizeSonarQualityGate({
       measuresResponse: {
-         measures: [
-            { metric: "new_violations", value: "247" },
-            { metric: "new_accepted_issues", value: "0" },
-            { metric: "pull_request_fixed_issues", value: "627" },
-            { metric: "new_coverage", value: "0.0" },
-            { metric: "new_lines_to_cover", value: "3567" },
-            { metric: "new_duplicated_lines_density", value: "0.0" },
-            { metric: "new_lines", value: "11957" },
-            { metric: "new_security_hotspots", value: "0" }
-         ]
+         component: {
+            measures: [
+               { metric: "new_violations", value: "247" },
+               { metric: "new_accepted_issues", value: "0" },
+               { metric: "pull_request_fixed_issues", value: "627" },
+               { metric: "new_coverage", value: "0.0" },
+               { metric: "new_lines_to_cover", value: "3567" },
+               { metric: "new_duplicated_lines_density", value: "0.0" },
+               { metric: "new_lines", value: "11957" },
+               { metric: "new_security_hotspots", value: "0" }
+            ]
+         }
       },
       statusResponse: {
          projectStatus: {
